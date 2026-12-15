@@ -23,6 +23,10 @@ wasmtime = { version = "51.0.1", default-features = false, features = ["runtime"
 wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
 
 [dev-dependencies]
+ide-mcp.workspace = true
+globset.workspace = true
+ignore.workspace = true
+jsonschema = { version = "0.33", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net"] }
 wat = "1.258"

@@ -1183,7 +1183,7 @@ impl workspace::HostProject for StoreData {
                 let joined =
                     |root: &Path| if requested.is_absolute() { requested.to_path_buf() } else { root.join(requested) };
                 let mut exists = joined(&root).exists();
-                if !exists && !requested.is_absolute() {
+                if !exists && !requested.is_absolute() && !self.in_mcp_call {
                     exists = self.host.member_roots(&root).iter().any(|root| joined(root).exists());
                 }
                 Ok(Ok(exists))
@@ -1211,12 +1211,29 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
+        let mcp_root = if self.in_mcp_call {
+            match sandbox::mcp_project_root(self.invocation.workspace_root.as_deref(), &root) {
+                Ok(root) => Some(root),
+                Err(error) => return Ok(Err(wit::Error::Invalid(error))),
+            }
+        } else {
+            None
+        };
         let deadline = Instant::now() + self.io_timeout();
         let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
         if result.is_err() {
             self.grant_io_error_grace();
         }
-        Ok(result.map_err(to_wit))
+        Ok(result
+            .map(|mut files| {
+                // The shared index can include attached projects. MCP calls select those
+                // explicitly with projectPath instead of this project's resource.
+                if let Some(root) = &mcp_root {
+                    sandbox::mcp_project_files(root, &mut files);
+                }
+                files
+            })
+            .map_err(to_wit))
     }
 
     fn symbols(
@@ -1385,6 +1402,10 @@ impl StoreData {
     /// LSP resolve them). When no root accepts the path, the resource root's own
     /// refusal is the error, as if there were no members.
     fn resolve_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
+        if self.in_mcp_call {
+            let root = sandbox::mcp_project_root(self.invocation.workspace_root.as_deref(), root)?;
+            return sandbox::resolve_in_root(&root, path);
+        }
         sandbox::resolve_in_root(root, path).or_else(|root_error| {
             sandbox::resolve_in_roots(&self.host.member_roots(root), path).map_err(|_| root_error)
         })
@@ -1406,6 +1427,10 @@ impl StoreData {
     /// Whether a `project` resource's path lands inside the resource's root or
     /// any member of its workspace group, without requiring it to exist.
     fn inside_project(&self, root: &Path, path: &str) -> Result<bool, String> {
+        if self.in_mcp_call {
+            let root = sandbox::mcp_project_root(self.invocation.workspace_root.as_deref(), root)?;
+            return sandbox::inside_root(&root, path);
+        }
         sandbox::inside_root(root, path)
             .or_else(|root_error| sandbox::inside_roots(&self.host.member_roots(root), path).map_err(|_| root_error))
     }

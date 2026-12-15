@@ -128,6 +128,23 @@ pub fn resolve_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// MCP routes each call to one project. A cached project resource cannot change that scope.
+pub(crate) fn mcp_project_root(invoking: Option<&Path>, project: &Path) -> Result<PathBuf, String> {
+    let invoking = invoking.ok_or_else(|| "MCP reads require an invoking project".to_owned())?;
+    let root = dunce::canonicalize(invoking).map_err(|e| format!("project root unavailable: {e}"))?;
+    let project = dunce::canonicalize(project).map_err(|e| format!("project root unavailable: {e}"))?;
+    if project != root {
+        return Err(
+            "MCP project resource does not belong to the invoking project; route the call with projectPath".into()
+        );
+    }
+    Ok(root)
+}
+
+pub(crate) fn mcp_project_files(root: &Path, files: &mut Vec<String>) {
+    files.retain(|path| resolve_in_root(root, path).is_ok());
+}
+
 /// [`resolve_in_root`] over several roots: the project root and, for a project
 /// window group, its member roots. `roots` is tried in order (the project root
 /// first), and the first root that contains `path` wins; a relative path may
@@ -560,6 +577,77 @@ fn strip_verbatim(path: &Path) -> String {
 mod tests {
     use super::*;
     use ide_core::real_path::names_git_dir;
+
+    #[test]
+    fn mcp_scope_requires_the_invoking_project_resource() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let member = tmp.path().join("member");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&member).unwrap();
+        assert_eq!(mcp_project_root(Some(&root), &root).unwrap(), dunce::canonicalize(&root).unwrap());
+        assert!(mcp_project_root(None, &root).is_err());
+        assert!(mcp_project_root(Some(&root), &member).is_err());
+        // The same resource is valid when a new call explicitly routes to that project.
+        assert_eq!(mcp_project_root(Some(&member), &member).unwrap(), dunce::canonicalize(&member).unwrap());
+    }
+
+    #[test]
+    fn mcp_scope_refuses_members_while_normal_workspace_reads_keep_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let member = tmp.path().join("member");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&member).unwrap();
+        std::fs::write(root.join("own.rs"), "fn own() {}\n").unwrap();
+        std::fs::write(member.join("member.rs"), "fn member() {}\n").unwrap();
+        let absolute = member.join("member.rs").to_string_lossy().into_owned();
+        let ui_roots = [root.clone(), member];
+        assert!(resolve_in_roots(&ui_roots, "member.rs").is_ok());
+        assert!(resolve_in_roots(&ui_roots, &absolute).is_ok());
+        let mcp_root = mcp_project_root(Some(&root), &root).unwrap();
+        assert!(resolve_in_root(&mcp_root, "own.rs").is_ok());
+        assert!(resolve_in_root(&mcp_root, "member.rs").is_err());
+        assert!(resolve_in_root(&mcp_root, &absolute).is_err());
+        assert!(resolve_in_root(&mcp_root, "../member/member.rs").is_err());
+        let mut files = vec![root.join("own.rs").to_string_lossy().into_owned(), absolute];
+        mcp_project_files(&mcp_root, &mut files);
+        assert_eq!(files, vec![root.join("own.rs").to_string_lossy().into_owned()]);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn mcp_scope_refuses_a_link_to_an_attached_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let member = tmp.path().join("member");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&member).unwrap();
+        std::fs::write(member.join("member.rs"), "fn member() {}\n").unwrap();
+        let link = root.join("attached");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&member, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // Directory junctions do not require the symlink privilege on Windows.
+            let result = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&member)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        }
+        let requested = link.join("member.rs").to_string_lossy().into_owned();
+        let ui_roots = [root.clone(), member];
+        // This is the old implicit workspace-member access the MCP branch must not use.
+        assert!(resolve_in_roots(&ui_roots, &requested).is_ok());
+        let mcp_root = mcp_project_root(Some(&root), &root).unwrap();
+        assert!(resolve_in_root(&mcp_root, &requested).is_err());
+        let mut files = vec![requested];
+        mcp_project_files(&mcp_root, &mut files);
+        assert!(files.is_empty());
+    }
 
     #[cfg(windows)]
     #[test]
