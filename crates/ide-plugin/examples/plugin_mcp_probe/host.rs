@@ -566,7 +566,7 @@ impl HostApi for ProbeHost {
         panic!("unexpected host call: run_process_with_options")
     }
     fn subscribe(&self, kind: EventKind) {
-        panic!("unexpected host call: subscribe")
+        // Activation may register listeners. The fixture does not emit IDE events.
     }
     fn subscribe_paths_with_options(
         &self,
@@ -574,7 +574,7 @@ impl HostApi for ProbeHost {
         globs: Vec<String>,
         debounce_ms: Option<u32>,
     ) -> Result<(), HostError> {
-        panic!("unexpected host call: subscribe_paths_with_options")
+        Ok(())
     }
     fn project_generation(&self, root: &Path) -> Result<u64, HostError> {
         self.generation(root)

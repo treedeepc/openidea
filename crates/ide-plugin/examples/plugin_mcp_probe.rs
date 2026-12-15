@@ -131,7 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limits = Limits::default();
     let engine = PluginEngine::new()?;
     let component = engine.compile(&wasm)?;
-    let runtime = Runtime::instantiate(
+    let mut runtime = Runtime::instantiate(
         &engine,
         &component,
         RuntimeSetup {
@@ -143,6 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             limits,
         },
     )?;
+    runtime.activate().map_err(|error| format!("plugin activation failed: {error}"))?;
     let registry = Arc::new(Registry {
         root: root.clone(),
         runtime: Mutex::new(runtime),
