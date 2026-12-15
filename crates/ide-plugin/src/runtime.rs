@@ -2470,7 +2470,13 @@ impl Runtime {
             plugin_id: data.plugin_id.clone(),
             plugin_version: self.version.clone(),
             api_version: API_VERSION.into(),
-            capabilities: data.granted.iter().map(|c| c.to_string()).collect(),
+            // Host guarantee, never a manifest grant or a client-supplied MCP argument.
+            capabilities: data
+                .granted
+                .iter()
+                .map(|c| c.to_string())
+                .chain(std::iter::once("mcp.project-root-isolation.v1".to_owned()))
+                .collect(),
         };
         self.call(Invocation::default(), self.limits.timeout, |e, store| {
             e.plugin.openidea_plugin_lifecycle().call_activate(store, &ctx)
